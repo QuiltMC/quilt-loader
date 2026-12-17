@@ -45,11 +45,13 @@ import org.quiltmc.loader.api.plugin.solver.ModSolveResult;
 import org.quiltmc.loader.impl.discovery.ModResolutionException;
 import org.quiltmc.loader.impl.filesystem.MissingFileReferenceException;
 import org.quiltmc.loader.impl.filesystem.PartiallyWrittenIOException;
+import org.quiltmc.loader.impl.filesystem.CustomZipRawStats;
 import org.quiltmc.loader.impl.filesystem.QuiltMapFileSystem;
 import org.quiltmc.loader.impl.filesystem.QuiltUnifiedFileSystem;
 import org.quiltmc.loader.impl.filesystem.QuiltZipCompressionStatistics;
 import org.quiltmc.loader.impl.filesystem.QuiltZipFileSystem;
 import org.quiltmc.loader.impl.filesystem.QuiltZipPath;
+import org.quiltmc.loader.impl.filesystem.ZipHandling;
 import org.quiltmc.loader.impl.util.AsciiTableGenerator;
 import org.quiltmc.loader.impl.util.AsciiTableGenerator.AsciiTableColumn;
 import org.quiltmc.loader.impl.util.AsciiTableGenerator.AsciiTableRow;
@@ -316,11 +318,11 @@ public class TransformCacheManager {
 				Path root = fs.getRoot();
 				writeTransformCache(options, modList, root);
 
-				QuiltZipFileSystem.writeQuiltCompressedFileSystem(
-					root, referencedFiles, transformCacheFile, logStats ? new TransformCacheStorageStats() : null
-				);
+				MinimalStats stats = logStats ? new StorageStats() : new MinimalStats();
 
-				return openCache(transformCacheFile, referencedFiles);
+				QuiltZipFileSystem.writeQuiltCompressedFileSystem(root, referencedFiles, transformCacheFile, stats);
+
+				return openCache(transformCacheFile, referencedFiles, stats.rawStats);
 			} catch (IOException e) {
 				throw new ModResolutionException("Failed to create the transform bundle!", e);
 			}
@@ -348,7 +350,7 @@ public class TransformCacheManager {
 			}
 		}
 
-		return openCache(transformCacheFile, referencedFiles);
+		return openCache(transformCacheFile, referencedFiles, null);
 	}
 
 	private static void writeTransformCache(String options, List<ModLoadOption> modList, Path root) throws ModResolutionException, IOException {
@@ -369,14 +371,41 @@ public class TransformCacheManager {
 		Files.createFile(root.resolve(FILE_TRANSFORM_COMPLETE));
 	}
 
-	private static QuiltZipPath openCache(Path transformCacheFile, Map<Path, String> referencedFiles) throws ModResolutionException {
+	private static QuiltZipPath openCache(Path transformCacheFile, Map<Path, String> referencedFiles, CustomZipRawStats writtenStats) throws ModResolutionException {
+		CustomZipRawStats readStats = new CustomZipRawStats();
 		try {
 			Map<String, Path> files = flipMap(referencedFiles);
-			QuiltZipPath path = new QuiltZipFileSystem("transform-cache", transformCacheFile, files, "").getRoot();
+			QuiltZipPath path = new QuiltZipFileSystem("transform-cache", transformCacheFile, files, "", ZipHandling.PLAIN, readStats).getRoot();
 			return path;
 		} catch (IOException e) {
+			ModResolutionException report = new ModResolutionException("Failed to read the newly written transform cache!", e);
+			if (writtenStats != null && !readStats.isIdentical(writtenStats)) {
+				StringBuilder sb = new StringBuilder("File Data");
+				sb.append("\nWritten file data:");
+				writtenStats.appendMetadata(sb);
+				sb.append("\nRead file data:");
+				readStats.appendMetadata(sb);
+				sb.append("\nWritten Header Start:\n\t");
+				writtenStats.appendHeaderSample(sb, "\n\t");
+				sb.append("\nRead Header Start:\n\t");
+				if (writtenStats.isHeaderEqual(readStats)) {
+					sb.append("<identical>");
+				} else {
+					readStats.appendHeaderSample(sb, "\n\t");
+				}
+				sb.append("\nWritten Directory Start:\n\t");
+				writtenStats.appendDirectorySample(sb, "\n\t");
+				sb.append("\nRead Directory Start:\n\t");
+				if (writtenStats.isDirectoryEqual(readStats)) {
+					sb.append("<identical>");
+				} else {
+					readStats.appendDirectorySample(sb, "\n\t");
+				}
+				sb.append("\n");
+				report.addSuppressed(new Error(sb.toString()));
+			}
 			// TODO: Better error message for the gui!
-			throw new ModResolutionException("Failed to read the newly written transform cache!", e);
+			throw report;
 		}
 	}
 
@@ -384,7 +413,22 @@ public class TransformCacheManager {
 		Log.info(LogCategory.CACHE, message);
 	}
 
-	private static final class TransformCacheStorageStats implements QuiltZipCompressionStatistics {
+	private static class MinimalStats implements QuiltZipCompressionStatistics {
+		private CustomZipRawStats rawStats;
+
+		@Override
+		public void onStoreInternal(Path file, int rawSize, int storedSize, boolean isCompressed) {}
+
+		@Override
+		public void onStoreReference(Path file, Path external, int rawSize, int storedSize, boolean isCompressed) {}
+
+		@Override
+		public void finish(long totalSize, CustomZipRawStats rawStats) {
+			this.rawStats = rawStats;
+		}
+	}
+
+	private static final class StorageStats extends MinimalStats {
 		static final class PerModStats {
 			final AtomicLong internal = new AtomicLong(), external = new AtomicLong();
 			Path jarFile;
@@ -414,7 +458,8 @@ public class TransformCacheManager {
 		}
 
 		@Override
-		public void finish(long totalSize) {
+		public void finish(long totalSize, CustomZipRawStats rawStats) {
+			super.finish(totalSize, rawStats);
 			final NumberFormat f = NumberFormat.getIntegerInstance();
 
 			log("Transform cache storage statistics:");

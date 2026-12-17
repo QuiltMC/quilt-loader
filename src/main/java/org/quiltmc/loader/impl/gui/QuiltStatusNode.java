@@ -403,7 +403,7 @@ public final class QuiltStatusNode extends QuiltGuiSyncBase implements QuiltTree
 		QuiltTreeNode.SortOrder newOrder = sortOrder == PluginGuiTreeNode.SortOrder.ADDITION_ORDER
 			? QuiltTreeNode.SortOrder.ADDITION_ORDER
 			: QuiltTreeNode.SortOrder.ALPHABETICAL_ORDER;
-		return addChild(newOrder);
+		return addChild(text, newOrder);
 	}
 
 	@Override

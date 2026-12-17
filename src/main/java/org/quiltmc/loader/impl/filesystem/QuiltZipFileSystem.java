@@ -75,6 +75,16 @@ public class QuiltZipFileSystem extends QuiltMapFileSystem<@NotNull QuiltZipFile
 	 * @throws MissingFileReferenceException if the given zip references a file which isn't present in the reference
 	 *             map. */
 	public QuiltZipFileSystem(String name, Path zipFrom, Map<String, Path> referencedFiles, String zipPathPrefix, ZipHandling zip) throws IOException {
+		this(name, zipFrom, referencedFiles, zipPathPrefix, zip, null);
+	}
+
+	/** @param referencedFiles A complete map of external files which may be referenced instead of reading the zip. (The
+	 *            zip must have been written with
+	 *            {@link #writeQuiltCompressedFileSystem(Path, Map, Path, QuiltZipCompressionStatistics)})
+	 * @throws MissingFileReferenceException if the given zip references a file which isn't present in the reference
+	 *             map. */
+	public QuiltZipFileSystem(String name, Path zipFrom, Map<String, Path> referencedFiles, String zipPathPrefix,
+		ZipHandling zip, CustomZipRawStats rawStats) throws IOException {
 		super(QuiltZipFileSystem.class, QuiltZipPath.class, name, true);
 
 		if (DEBUG_PRINT_FILE) {
@@ -84,7 +94,7 @@ public class QuiltZipFileSystem extends QuiltMapFileSystem<@NotNull QuiltZipFile
 		// Ensure root exists - empty zips wouldn't create this otherwise
 		addEntryAndParents(new QuiltUnifiedFolderWriteable(root));
 
-		ZipMounter.mountZipAt(zipFrom, referencedFiles, root, zipPathPrefix, zip);
+		ZipMounter.mountZipAt(zipFrom, referencedFiles, root, zipPathPrefix, zip, rawStats);
 
 		switchToReadOnly();
 
