@@ -18,6 +18,7 @@ package org.quiltmc.loader.impl.filesystem;
 
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -35,6 +36,7 @@ import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.quiltmc.loader.api.filesystem.IOFunction;
 import org.quiltmc.loader.api.filesystem.StandardZipDecompressor;
 import org.quiltmc.loader.impl.filesystem.QuiltUnifiedEntry.QuiltUnifiedFolder;
@@ -44,10 +46,13 @@ import org.quiltmc.loader.impl.filesystem.QuiltZipCustomCompressedWriter.FileVer
 import org.quiltmc.loader.impl.filesystem.QuiltZipFileSystem.CountingInputStream;
 import org.quiltmc.loader.impl.filesystem.QuiltZipFileSystem.CustomZipInputStream;
 import org.quiltmc.loader.impl.filesystem.ZipSource.ZipSourceResult;
+import org.quiltmc.loader.impl.util.ExposedByteArrayOutputStream;
+import org.quiltmc.loader.impl.util.FileUtil;
 import org.quiltmc.loader.impl.util.HashUtil;
 import org.quiltmc.loader.impl.util.JavaVersionUtil;
 import org.quiltmc.loader.impl.util.QuiltLoaderInternal;
 import org.quiltmc.loader.impl.util.QuiltLoaderInternalType;
+import org.quiltmc.loader.impl.util.RecordingInputStream;
 
 @QuiltLoaderInternal(QuiltLoaderInternalType.NEW_INTERNAL)
 class ZipMounter<@NotNull FS extends QuiltMapFileSystem<FS, P>, @NotNull P extends QuiltMapPath<FS, P>> {
@@ -59,10 +64,17 @@ class ZipMounter<@NotNull FS extends QuiltMapFileSystem<FS, P>, @NotNull P exten
 	private final long zipInZipOffset;
 	private final int zipInZipLength;
 
-	private ZipMounter(Path src, P dst, ZipMountType mountType) throws IOException {
+	@Nullable
+	final CustomZipRawStats rawStats;
+
+	private ZipMounter(Path src, P dst, ZipMountType mountType, CustomZipRawStats rawStats) throws IOException {
 		this.fs = dst.fs;
 		this.dst = dst;
 		this.mountType = mountType;
+		this.rawStats = rawStats;
+		if (rawStats != null) {
+			rawStats.totalFileSize = Files.size(src);
+		}
 
 		ZipSourceResult result = ZipSource.create(src, dst.fs);
 		source = result.source;
@@ -82,10 +94,21 @@ class ZipMounter<@NotNull FS extends QuiltMapFileSystem<FS, P>, @NotNull P exten
 	 *             map. */
 	static <@NotNull FS extends QuiltMapFileSystem<FS, P>, @NotNull P extends QuiltMapPath<FS, P>> void mountZipAt(
 		Path zip, Map<String, Path> referencedFiles, P dst, String zipPathPrefix, ZipHandling type) throws IOException {
+		mountZipAt(zip, referencedFiles, dst, zipPathPrefix, type, null);
+	}
+
+	/** @param referencedFiles A complete map of external files which may be referenced instead of reading the zip. (The
+	 *            zip must have been written with
+	 *            {@link QuiltZipFileSystem#writeQuiltCompressedFileSystem(Path, Map, Path, QuiltZipCompressionStatistics)})
+	 * @throws MissingFileReferenceException if the given zip references a file which isn't present in the reference
+	 *             map. */
+	static <@NotNull FS extends QuiltMapFileSystem<FS, P>, @NotNull P extends QuiltMapPath<FS, P>> void mountZipAt(
+		Path zip, Map<String, Path> referencedFiles, P dst, String zipPathPrefix, ZipHandling type,
+		CustomZipRawStats rawStats) throws IOException {
 
 		ZipMountType mountType = dst.fs.isReadOnly() ? ZipMountType.READ_ONLY : ZipMountType.COPY_ON_WRITE;
 
-		new ZipMounter<>(zip, dst, mountType).mount(referencedFiles, zipPathPrefix, type);
+		new ZipMounter<>(zip, dst, mountType, rawStats).mount(referencedFiles, zipPathPrefix, type);
 	}
 
 	private InputStream openZip() throws IOException {
@@ -102,7 +125,18 @@ class ZipMounter<@NotNull FS extends QuiltMapFileSystem<FS, P>, @NotNull P exten
 		// Check for our header
 		byte[] header = new byte[QuiltZipCustomCompressedWriter.FileVersion.HEADER_LENGTH];
 		try (InputStream fileStream = openZip()) {
-			BufferedInputStream pushback = new BufferedInputStream(fileStream);
+			InputStream from = fileStream;
+			if (rawStats != null) {
+				BufferedInputStream pushback = new BufferedInputStream(fileStream);
+				pushback.mark(CustomZipRawStats.HEADER_SAMPLE_LENGTH);
+				byte[] headerSample = FileUtil.readNBytes(pushback, CustomZipRawStats.HEADER_SAMPLE_LENGTH);
+				pushback.reset();
+				from = pushback;
+				ExposedByteArrayOutputStream baos = new ExposedByteArrayOutputStream();
+				baos.write(headerSample);
+				rawStats.headerSample = baos;
+			}
+			BufferedInputStream pushback = new BufferedInputStream(from);
 			pushback.mark(header.length);
 			int readLength = pushback.read(header);
 			if (readLength == 0 || readLength == -1) {
@@ -110,35 +144,47 @@ class ZipMounter<@NotNull FS extends QuiltMapFileSystem<FS, P>, @NotNull P exten
 			}
 
 			if (readLength == header.length && FileVersion.PARTIAL.matches(header)) {
+				if (rawStats != null) {
+					rawStats.version = FileVersion.PARTIAL;
+				}
 				throw new PartiallyWrittenIOException();
 			} else if (readLength == header.length && FileVersion.V2.matches(header)) {
+				if (rawStats != null) {
+					rawStats.version = FileVersion.V2;
+				}
 				if (!(source instanceof ZipSource.SharedByteChannels)) {
 					throw new IOException(
 						"Cannot read a custom compressed stream that isn't on the default file system!"
 					);
 				}
 				int directoryStart = new DataInputStream(pushback).readInt();
-				try (GZIPInputStream src = new GZIPInputStream(source.stream(directoryStart, -1))) {
+				try (GZIPInputStream src = openDirectory(directoryStart)) {
 					readDirectory(null, dst, new DataInputStream(src), zipPathPrefix, FileVersion.V2);
 				}
 			} else if (readLength == header.length && FileVersion.V3.matches(header)) {
+				if (rawStats != null) {
+					rawStats.version = FileVersion.V3;
+				}
 				if (!(source instanceof ZipSource.SharedByteChannels)) {
 					throw new IOException(
 						"Cannot read a custom compressed stream that isn't on the default file system!"
 					);
 				}
 				int directoryStart = new DataInputStream(pushback).readInt();
-				try (GZIPInputStream src = new GZIPInputStream(source.stream(directoryStart, -1))) {
+				try (GZIPInputStream src = openDirectory(directoryStart)) {
 					readDirectory(null, dst, new DataInputStream(src), zipPathPrefix, FileVersion.V3);
 				}
 			} else if (readLength == header.length && FileVersion.V3_REF.matches(header)) {
+				if (rawStats != null) {
+					rawStats.version = FileVersion.V3_REF;
+				}
 				if (!(source instanceof ZipSource.SharedByteChannels)) {
 					throw new IOException(
 						"Cannot read a custom compressed stream that isn't on the default file system!"
 					);
 				}
 				int directoryStart = new DataInputStream(pushback).readInt();
-				try (GZIPInputStream src = new GZIPInputStream(source.stream(directoryStart, -1))) {
+				try (GZIPInputStream src = openDirectory(directoryStart)) {
 					DataInputStream dataStream = new DataInputStream(src);
 
 					List<ZipSource> refFileSources = new ArrayList<>();
@@ -189,6 +235,28 @@ class ZipMounter<@NotNull FS extends QuiltMapFileSystem<FS, P>, @NotNull P exten
 
 		if (type == ZipHandling.JAR) {
 			setupMultiReleaseJar();
+		}
+	}
+
+	private GZIPInputStream openDirectory(int directoryStart) throws IOException {
+		if (rawStats != null) {
+			rawStats.directoryOffset = directoryStart;
+		}
+		try {
+			final InputStream srcStream = source.stream(directoryStart, -1);
+			final InputStream wrapped;
+			if (rawStats == null) {
+				wrapped = srcStream;
+			} else {
+				RecordingInputStream record = new RecordingInputStream(srcStream, CustomZipRawStats.DIRECTORY_SAMPLE_LENGTH);
+				rawStats.directorySample = record.record;
+				wrapped = record;
+			}
+			return new GZIPInputStream(wrapped);
+		} catch (EOFException eof) {
+			EOFException outer = new EOFException("Failed to open GZIP directory stream from " + directoryStart);
+			outer.initCause(eof);
+			throw outer;
 		}
 	}
 

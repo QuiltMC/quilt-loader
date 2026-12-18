@@ -41,5 +41,5 @@ public interface QuiltZipCompressionStatistics {
 	 * @param isCompressed if the file was actually compressed. */
 	void onStoreReference(Path file, Path external, int rawSize, int storedSize, boolean isCompressed);
 
-	void finish(long totalSize);
+	void finish(long totalSize, CustomZipRawStats rawStats);
 }

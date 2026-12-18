@@ -60,14 +60,7 @@ public class HashUtil {
 
 	public static String hashToString(byte[] hash, int offset, int length) {
 		StringBuilder sb = new StringBuilder();
-		for (int index = offset; index < offset + length; index++) {
-			byte b = hash[index];
-			int i = Byte.toUnsignedInt(b);
-			if (i < 0xF) {
-				sb.append("0");
-			}
-			sb.append(Integer.toHexString(i));
-		}
+		ByteArrayUtil.appendRawBytes(hash, offset, length, sb);
 		return sb.toString();
 	}
 
