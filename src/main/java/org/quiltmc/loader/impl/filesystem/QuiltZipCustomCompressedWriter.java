@@ -44,6 +44,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.CRC32;
 import java.util.zip.Deflater;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.GZIPOutputStream;
@@ -137,7 +138,10 @@ final class QuiltZipCustomCompressedWriter {
 
 		channel.write(ByteBuffer.wrap(FileVersion.PARTIAL.header));
 		// 4 bytes: Directory pointer
-		channel.write(ByteBuffer.allocate(4));
+		// 4 bytes: bit-flipped directory pointer
+		// 4 bytes: CRC of directory pointer
+		// 4 bytes: constant 01 01 01 01 (padding)
+		channel.write(ByteBuffer.allocate(16));
 		currentOffset.set((int) channel.position());
 
 		int threadCount = Runtime.getRuntime().availableProcessors();
@@ -303,6 +307,8 @@ final class QuiltZipCustomCompressedWriter {
 
 		// Write the directory
 		int directoryOffset = currentOffset.get();
+		CustomZipRawStats rawStats = new CustomZipRawStats();
+		rawStats.directoryOffset = directoryOffset;
 		ExposedByteArrayOutputStream baos = new ExposedByteArrayOutputStream();
 		GZIPOutputStream gzip = new GZIPOutputStream(baos);
 		DataOutputStream dos = new DataOutputStream(gzip);
@@ -325,20 +331,45 @@ final class QuiltZipCustomCompressedWriter {
 		writeDirectory(stack.pop(), files, referenceIndex, dos);
 		gzip.finish();
 		channel.write(baos.wrapIntoBuffer(), directoryOffset);
+		rawStats.totalFileSize = directoryOffset + baos.size();
+		if (stats != null) {
+			rawStats.directorySample = baos;
+		}
 
 		// Write the directory offset
 		baos = new ExposedByteArrayOutputStream();
 		dos = new DataOutputStream(baos);
 		dos.writeInt(directoryOffset);
+		dos.writeInt(~directoryOffset);
+		dos.writeInt(crc32(directoryOffset));
+		dos.writeInt(0x01010101);
 		channel.write(baos.wrapIntoBuffer(), FileVersion.HEADER_LENGTH);
 		channel.force(false);
 
 		// and the finished header
-		channel.write(ByteBuffer.wrap((referenceIndex == null ? FileVersion.V3 : FileVersion.V3_REF).header), 0);
+		FileVersion version = referenceIndex == null ? FileVersion.V3 : FileVersion.V3_REF;
+		rawStats.version = version;
+		channel.write(ByteBuffer.wrap(version.header), 0);
+
+		if (rawStats != null) {
+			ExposedByteArrayOutputStream headerSample = new ExposedByteArrayOutputStream();
+			headerSample.write(version.header);
+			headerSample.write(baos.getArray(), 0, baos.size());
+			rawStats.headerSample = headerSample;
+		}
 
 		if (stats != null) {
-			stats.finish(channel.size());
+			stats.finish(channel.size(), rawStats);
 		}
+	}
+
+	static int crc32(int value) {
+		CRC32 crc = new CRC32();
+		crc.update(value >>> 24);
+		crc.update(value >> 16);
+		crc.update(value >> 8);
+		crc.update(value);
+		return (int) crc.getValue();
 	}
 
 	private void writeUnsignedShort(int value, DataOutputStream to) throws IOException {

@@ -44,6 +44,47 @@ public final class FileUtil {
 		return baos.toByteArray();
 	}
 
+	/** Reads exactly length bytes from the given {@link InputStream}, unless the end-of-stream is reached before this
+	 * length. On java 9 and above this calls the "readNBytes()" method in InputStream. */
+	public static int readNBytes(InputStream from, byte[] dest, int offset, int length) throws IOException {
+
+		if (length <= 0) {
+			return 0;
+		}
+
+		int count = 0;
+		while (count < length) {
+			int read = from.read(dest, offset + count, length - count);
+			if (read < 0) {
+				break;
+			}
+			count += read;
+		}
+
+		return count;
+	}
+
+	/** Attempts to read up to length bytes from the InputStream. On java 9 and above this calls the "readNBytes()"
+	 * method in InputStream. */
+	public static byte[] readNBytes(InputStream from, int length) throws IOException {
+		ByteArrayOutputStream baos = new ByteArrayOutputStream();
+		byte[] buffer = new byte[4096];
+
+		while (true) {
+			int remaining = length - baos.size();
+			if (remaining <= 0) {
+				break;
+			}
+			int read = from.read(buffer, 0, Math.min(buffer.length, remaining));
+			if (read < 0) {
+				break;
+			}
+			baos.write(buffer, 0, read);
+		}
+
+		return baos.toByteArray();
+	}
+
 	/** Transfers all bytes from the given source to the destination stream. On java 9 and above this calls the
 	 * "transferTo" method in the InputStream.
 	 * 
