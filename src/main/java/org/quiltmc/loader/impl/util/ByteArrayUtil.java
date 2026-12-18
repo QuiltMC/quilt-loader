@@ -16,6 +16,7 @@
 
 package org.quiltmc.loader.impl.util;
 
+@QuiltLoaderInternal(QuiltLoaderInternalType.NEW_INTERNAL)
 public class ByteArrayUtil {
 
 	public static void appendRawBytes(byte[] array, int offset, int length, StringBuilder sb) {
