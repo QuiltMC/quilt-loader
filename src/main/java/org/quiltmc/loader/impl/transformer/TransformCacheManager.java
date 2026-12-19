@@ -127,13 +127,15 @@ public class TransformCacheManager {
 			}
 		}
 
-		QuiltZipPath existing = checkTransformCache(transformCacheFolder, map, referencedFiles);
+		Path cacheFile = transformCacheFolder.resolve(CACHE_FILE);
+		QuiltZipPath existing = checkTransformCache(cacheFile, map, referencedFiles);
 		boolean isNewlyGenerated = false;
 		if (existing == null) {
-			existing = createTransformCache(transformCacheFolder.resolve(CACHE_FILE), toString(map), modList, referencedFiles);
+			erasePreviousTransformCache(transformCacheFolder, cacheFile, null);
+			existing = createTransformCache(cacheFile, toString(map), modList, referencedFiles);
 			isNewlyGenerated = true;
 		} else if (!Boolean.getBoolean(SystemProperties.DISABLE_PRELOAD_TRANSFORM_CACHE)) {
-			FilePreloadHelper.preLoad(transformCacheFolder.resolve(CACHE_FILE));
+			FilePreloadHelper.preLoad(cacheFile);
 		}
 		try {
 			Map<String, String> hiddenClasses = new HashMap<>();
@@ -165,20 +167,15 @@ public class TransformCacheManager {
 		return options;
 	}
 
-	private static QuiltZipPath checkTransformCache(Path transformCacheFolder, Map<String, String> options, Map<Path, String> referencedFiles)
-		throws ModResolutionException {
-
-		Path cacheFile = transformCacheFolder.resolve(CACHE_FILE);
+	private static QuiltZipPath checkTransformCache(Path cacheFile, Map<String, String> options, Map<Path, String> referencedFiles) {
 
 		if (!FasterFiles.exists(cacheFile)) {
 			log("Not reusing previous transform cache since it's missing");
-			erasePreviousTransformCache(transformCacheFolder, cacheFile, null);
 			return null;
 		}
 
 		if (QuiltLoader.isDevelopmentEnvironment()) {
 			log("Not reusing previous transform cache since we're in a development environment");
-			erasePreviousTransformCache(transformCacheFolder, cacheFile, null);
 			return null;
 		}
 
@@ -187,7 +184,6 @@ public class TransformCacheManager {
 			QuiltZipPath inner = fs.getRoot();
 			if (!FasterFiles.isRegularFile(inner.resolve(FILE_TRANSFORM_COMPLETE))) {
 				log("Not reusing previous transform cache since it's incomplete!");
-				erasePreviousTransformCache(transformCacheFolder, cacheFile, null);
 				return null;
 			}
 			Path optionFile = inner.resolve("options.txt");
@@ -238,7 +234,6 @@ public class TransformCacheManager {
 							+ " different keys."
 							+ " (Add '-Dloader.transform_cache.log_changed_keys=true' to see all changes).");
 					}
-					erasePreviousTransformCache(transformCacheFolder, cacheFile, null);
 					return null;
 				}
 			}
@@ -247,8 +242,6 @@ public class TransformCacheManager {
 
 			log("Not reusing previous transform cache since it contains removed mods: " + e.missing);
 
-			erasePreviousTransformCache(transformCacheFolder, cacheFile, e);
-
 			return null;
 		} catch (IOException | IOError io) {
 			if (io instanceof PartiallyWrittenIOException) {
@@ -256,8 +249,6 @@ public class TransformCacheManager {
 			} else {
 				Log.warn(LogCategory.CACHE, "Not reusing previous transform cache since something went wrong while reading it!", io);
 			}
-
-			erasePreviousTransformCache(transformCacheFolder, cacheFile, io);
 
 			return null;
 		}

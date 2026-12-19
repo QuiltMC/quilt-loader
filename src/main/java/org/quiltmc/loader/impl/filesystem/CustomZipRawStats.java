@@ -76,8 +76,8 @@ public final class CustomZipRawStats {
 
 	public void appendMetadata(StringBuilder sb) {
 		sb.append("\n\tVersion = " + version);
-		sb.append("\n\tDirectory offset = " + directoryOffset);
-		sb.append("\n\tFile size = " + totalFileSize);
+		sb.append("\n\tDirectory offset = " + directoryOffset + " ( 0x" + Integer.toHexString(directoryOffset) + " )");
+		sb.append("\n\tFile size = " + totalFileSize + " ( 0x" + Long.toHexString(totalFileSize) + " )");
 	}
 
 	public void appendHeaderSample(StringBuilder sb, String linePrefix) {
