@@ -94,13 +94,28 @@ public class QuiltZipFileSystem extends QuiltMapFileSystem<@NotNull QuiltZipFile
 		// Ensure root exists - empty zips wouldn't create this otherwise
 		addEntryAndParents(new QuiltUnifiedFolderWriteable(root));
 
-		ZipMounter.mountZipAt(zipFrom, referencedFiles, root, zipPathPrefix, zip, rawStats);
+		try {
+			ZipMounter.mountZipAt(zipFrom, referencedFiles, root, zipPathPrefix, zip, rawStats);
 
-		switchToReadOnly();
+			switchToReadOnly();
 
-		QuiltZipFileSystemProvider.PROVIDER.register(this);
-		validate();
-		dumpEntries(name);
+			QuiltZipFileSystemProvider.PROVIDER.register(this);
+			validate();
+			dumpEntries(name);
+		} catch (Throwable t) {
+			try {
+				// ZipMounter will add an outside reference to the source file
+				// in ZipSource.SharedByteChannels, which needs to be removed.
+
+				// Not removing them means they get cleaned up in <10s by the
+				// cleanup task, but that's not quick enough if we delete and
+				// create a new file with the same path.
+				close();
+			} catch (IOException second) {
+				t.addSuppressed(second);
+			}
+			throw t;
+		}
 	}
 
 	@Override
