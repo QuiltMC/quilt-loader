@@ -91,7 +91,6 @@ public final class SystemProperties {
 	public static final String DEBUG_DUMP_OVERRIDE_PATHS = "loader.debug.dump_override_paths";
 	public static final String DEBUG_OVERRIDE_FILE = "loader.debug.override_file";
 	public static final String GENERATE_OVERRIDES_FILE = "loader.overrides.generate_file";
-	public static final String ENABLE_EXPERIMENTAL_CHASM = "loader.experimental.enable_chasm";
 
 	/** @deprecated Loader plugins are no longer considered experimental, so loader no longer reads this flag */
 	@Deprecated
