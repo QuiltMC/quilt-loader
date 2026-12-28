@@ -84,7 +84,7 @@ public class FabricLauncherBase implements FabricLauncher {
 
 	@Override
 	public byte[] getClassByteArray(String name, boolean runTransformers) throws IOException {
-		return new byte[0];
+		return delegate.getClassByteArray(name, runTransformers);
 	}
 
 	@Override
